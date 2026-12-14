@@ -137,10 +137,13 @@ class TextureSet:
         img = col[:, None, :] * ((1 + stripe) * edge_darken)[None, :, None]
         if flecks:
             # 別の色の筋：束の幅のところどころに、やわらかい帯で色を混ぜる（影の所でも色みが残るよう帯の明るさを掛ける）
+            # 色ごとに 1 本、太くやわらかい帯にする（v は焼き込んだ明るさなので、帯は幅の向き u だけで置く）。
+            # 細く濃い筋を何本も入れると、細い束が並ぶ前髪で色の縞が等間隔に並んで見える。
+            # 暗い色を太く入れると、束の片側が深緑・青緑に沈み、筆で塗った影のむらに見える
             shade = (col @ [0.3, 0.59, 0.11] / max(float(base @ [0.3, 0.59, 0.11]), 1e-6))[:, None, None]
-            for k in range(len(flecks) * 2):
-                fc = np.asarray(flecks[k % len(flecks)], float)
-                c0, sw, a = rng.uniform(0.04, 0.96), rng.uniform(0.005, 0.012), rng.uniform(0.88, 1.0)
+            for k in range(len(flecks)):
+                fc = np.asarray(flecks[k], float)
+                c0, sw, a = rng.uniform(0.08, 0.92), rng.uniform(0.05, 0.09), rng.uniform(0.45, 0.60)
                 wgt = (a * np.exp(-((u - c0) / sw) ** 2))[None, :, None]
                 img = img * (1 - wgt) + fc[None, None, :] * np.clip(shade, 0.55, 1.1) * wgt
         return self.save(Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8), "RGB"), name)
