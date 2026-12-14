@@ -441,43 +441,106 @@ def hair(c):
         c.strand(path, w, 0.0042 * np.interp(s[:m_], [0, 0.05, 0.12, 1], [0.45, 0.55, 1.0, 1.0]), sides, mats, skin=chain)
 
     # 大きなリボン：後頭部の真ん中で結び、輪は頭の丸みに沿って左右へ回り込み、頭の両脇から張り出す。
-    # 輪は丸い玉にせず、外の端が角の丸い四角になる平たい輪にする（公式の立ち絵。丸いと耳当てやねずみの耳に見える）
+    # 輪は 1 本の帯を折り返した中空の輪にする（中の詰まった板にすると、後ろから平たい板、前から耳当てやねずみの耳に見える）。
+    # 結び目は帯を巻いた小さな角の丸い箱、その下に短い垂れを 2 本（公式の立ち絵で手前の輪の下に錆び茶がのぞく）
     ky = 0.924
-    kz = hc[2] + hr[2] * np.cos(np.arcsin((ky - hc[1]) / hr[1])) + 0.008
+    kz = hc[2] + hr[2] * np.cos(np.arcsin((ky - hc[1]) / hr[1])) + 0.016  # 輪の根もとが後ろ髪の束に埋もれないだけ離す
     knot = np.array([0.0, ky, kz])
     for sg in (1, -1):
-        m.add("bow", _bow_loop(knot, sg, span=0.060, size=0.042, wrap=0.44, tilt=0.14), hd)
-    m.add("bow", ellipsoid(knot + [0, 0, 0.004], [0.017, 0.019, 0.012], nu=28, nv=18), hd)
+        m.add("bow", _bow_tail(knot, sg), hd)
+        m.add("bow", _bow_loop(knot, sg, length=0.120, h_end=0.088, h_knot=0.026, depth=0.014, wrap=0.26, tilt=0.14, bend=0.026), hd)
+    m.add("bow", _bow_knot(knot + [0, 0, 0.001], d=0.013), hd)
 
 
-def _bow_loop(knot, sg, span, size, wrap, tilt):
-    """リボンの片側の輪。結び目でつまみ、外の端は角の丸い四角（超楕円）にふくらむ。
-    wrap だけ前へ回して頭の丸みに沿わせ、tilt だけ上へ傾ける。厚みは縁で厚く真ん中で薄い（輪の口のくぼみ）。"""
-    f = np.array([sg * np.sin(wrap), 0.0, np.cos(wrap)])  # 輪の面の向き（外＝後ろ寄り）
+def _bow_frame(sg, wrap, tilt):
+    """リボンの片側の向き：ax は外へ（tilt だけ上へ）、upv は帯の幅の向き（上）、f は輪の面の向き（後ろ、wrap だけ外へ）。"""
+    f = np.array([sg * np.sin(wrap), 0.0, np.cos(wrap)])
     side = np.cross([0, 1.0, 0], f)
     side /= np.linalg.norm(side)
     up = np.cross(f, side)
     ax = side * sg * np.cos(tilt) + up * np.sin(tilt)
-    upv = np.cross(f, ax) * sg
-    nu, nv = 48, 40
-    u = np.linspace(0, 1, nu)          # 結び目 0 → 外の端 1
-    a = np.linspace(0, TAU, nv, endpoint=False)
-    U, A = np.meshgrid(u, a, indexing="ij")
-    # 縦の半分の高さ：結び目でつまみ、外へ広がって端の手前で最大、端は角を丸めて閉じる
-    h = size * (0.22 + 0.78 * smoothstep(0.0, 0.55, U)) * (1 + 0.10 * U)
-    end = np.clip((U - 0.84) / 0.16, 0, 1)
-    h = h * np.clip(1 - end ** 4.0, 0, 1) ** 0.35
-    ca, sa = np.cos(A), np.sin(A)
-    # 断面：縦に長い角の丸い四角（超楕円）。前後の厚みは縁で厚く、真ん中はくぼむ
-    ex = 0.5  # 小さいほど角が立つ（公式の輪は縁がまっすぐ）
-    cy = np.sign(sa) * np.abs(sa) ** ex
-    cz = np.sign(ca) * np.abs(ca) ** ex
-    thick = size * 0.30 * (0.55 + 0.45 * smoothstep(0.0, 0.45, U)) * (1 - 0.45 * np.exp(-(cy / 0.55) ** 2) * smoothstep(0.25, 0.6, U))
-    # 結び目から外へ伸びる 2 本の折り目（結び目で布が寄るしわ）。外の端へ向かって消える
-    crease = 1 - 0.40 * (np.exp(-((cy - 0.45) / 0.13) ** 2) + np.exp(-((cy + 0.40) / 0.13) ** 2)) * (1 - smoothstep(0.15, 0.85, U)) * (cz > 0)
-    thick = thick * crease * np.clip(1 - end ** 4.0, 0, 1) ** 0.35 + 0.0008
-    along = U * 2 * span
-    P = (knot[None, None, :] + along[..., None] * ax + (h * cy)[..., None] * upv + (thick * cz)[..., None] * f
-         + (0.006 * np.sin(np.pi * U) ** 2)[..., None] * f)  # 輪の中ほどは少し後ろへふくらむ
-    return loft([P[i] for i in range(nu)], closed=True, cap1=True, centers=[P[i].mean(0) for i in range(nu)])
+    return ax, np.cross(f, ax) * sg, f
 
+
+def _ribbon(center, wdir, ndir, half, off, t):
+    """帯の断面（薄い角の丸い長方形）の点の列。center から幅の向き wdir に ±half、面の向き ndir に off（幅の位置ごと）だけずらし、
+    厚み t の表と裏を一周する。"""
+    k = len(off)
+    sv = np.linspace(-1, 1, k)
+    outer = center + np.outer(sv * half, wdir) + np.outer(off + t / 2, ndir)
+    inner = center + np.outer(sv[::-1] * half, wdir) + np.outer(off[::-1] - t / 2, ndir)
+    return np.vstack([outer, inner])
+
+
+def _bow_loop(knot, sg, length, h_end, h_knot, depth, wrap, tilt, t=0.0016, bend=0.024):
+    """リボンの片側の輪。1 本の帯が結び目から後ろの面を外へ伸び、外の端で丸く折り返して前の面を結び目へ戻る中空の輪。
+    帯の幅（縦）は結び目でつまんで細く、外へ扇に広がる。帯の真ん中は外へふくらみ（輪がふくらむ）、縁は内へ巻く。
+    結び目の近くは布が寄って波打つ。上から見ると輪の口が開いている。
+    輪は外ほど前へ bend だけ曲げて頭の丸みに沿わせる（平らなまま張り出すと、斜め後ろから大きな板に見える）。
+    縁の線は結び目の近くでゆるく、中ほどで急に広がり、外の角は丸める（まっすぐな台形だと蝶ネクタイの板に見える）。"""
+    ax, upv, f = _bow_frame(sg, wrap, tilt)
+    # 上から見た輪の形（x は外へ、z は後ろへ）：後ろの面 → 外の端の折り返し（半円） → 前の面。前の面は頭に寄るので平たくする
+    xa = length - depth
+    xs = np.linspace(0.0, xa, 60)
+    d = depth * (xs / xa) ** 0.75
+    kf = 0.30 + 0.70 * (xs / xa) ** 2
+    cap = np.array([[xa + depth * np.sin(q), depth * np.cos(q)] for q in np.linspace(0, np.pi, 26)[1:-1]])
+    plan = np.vstack([np.stack([xs, d], 1), cap, np.stack([xs[::-1], -(d * kf)[::-1]], 1)])
+    plan = _even(np.column_stack([plan, np.zeros(len(plan))]), 140)[:, :2]
+    plan[:, 1] -= bend * (plan[:, 0] / length) ** 2
+    tg = np.gradient(plan, axis=0)
+    nrm = np.stack([-tg[:, 1], tg[:, 0]], 1)
+    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+    k = 21
+    sv = np.linspace(-1, 1, k)
+    rings, ctrs = [], []
+    for (x, z), (nx, nz) in zip(plan, nrm):
+        q = x / length
+        half = 0.5 * (h_knot + (h_end - h_knot) * smoothstep(0.0, 0.92, q) ** 0.8)
+        half *= 1 - 0.07 * np.clip((x - xa) / depth, 0, 1) ** 2  # 外の角はわずかに丸める（丸めすぎると前からねずみの耳に見える。公式の輪は外の縁がまっすぐ）
+        # 帯の真ん中は外へふくらみ、縁は内へ巻く。前の面（頭の側）は控えめ
+        bulge = depth * 0.75 * smoothstep(0.05, 0.45, q) * (1 - sv ** 2) * (1.0 if nz > 0 else 0.35)
+        gather = 0.0014 * np.sin(2.5 * np.pi * (sv + 1)) * (1 - smoothstep(0.0, 0.45, q))
+        c = knot + x * ax + z * f
+        rings.append(_ribbon(c, upv, nx * ax + nz * f, half, bulge + gather, t))
+        ctrs.append(c)
+    return loft(rings, closed=True, centers=ctrs)
+
+
+def _bow_knot(c, w=0.010, h=0.016, d=0.011):
+    """結び目：輪の根もとを巻く帯。角の丸い小さな箱で、後ろの面に布の寄る縦の筋が 2 本。"""
+    a = np.linspace(0, TAU, 56, endpoint=False)
+    cy = np.sign(np.sin(a)) * np.abs(np.sin(a)) ** 0.75
+    cz = np.sign(np.cos(a)) * np.abs(np.cos(a)) ** 0.75
+    rings, ctrs = [], []
+    for xn in np.linspace(-1, 1, 25):
+        r = np.clip(1 - np.abs(xn) ** 6, 0, 1) ** 0.3
+        fold = 1 - 0.12 * (np.exp(-((xn - 0.35) / 0.16) ** 2) + np.exp(-((xn + 0.40) / 0.16) ** 2))
+        zz = r * d * cz * np.where(cz > 0, fold, 1.0)
+        pts = c + np.column_stack([np.full(len(a), xn * w), r * h * cy, zz])
+        rings.append(pts)
+        ctrs.append(c + [xn * w, 0, 0])
+    return loft(rings, closed=True, centers=ctrs)
+
+
+def _bow_tail(knot, sg, length=0.052, w0=0.016, w1=0.028, splay=0.32, t=0.0016):
+    """結び目の下から垂れる短い帯。外へ少し開いて下がり、毛先は燕尾（V 字）に切る。帯はゆるくねじれ、下ほど頭へ寄る。"""
+    down = np.array([sg * np.sin(splay), -np.cos(splay), 0.0])
+    wd0 = np.array([np.cos(splay), sg * np.sin(splay), 0.0])
+    k = 15
+    sv = np.linspace(-1, 1, k)
+    cut = 1 - 0.16 * (1 - np.abs(sv))  # 燕尾：幅の真ん中ほど短い
+    rings, ctrs = [], []
+    for u in np.linspace(0, 1, 40):
+        ul = u * cut  # 幅の位置ごとの長さの割合
+        base = knot + [0, -0.004, 0.004]
+        pos = base[None, :] + np.outer(ul * length, down) + np.outer(-0.010 * ul ** 2 + 0.003 * np.sin(np.pi * ul), [0, 0, 1.0])
+        tw = 0.30 * np.sin(np.pi * u) * sg  # ゆるいねじれ
+        wdir = wd0 * np.cos(tw) + np.array([0, 0, 1.0]) * np.sin(tw)
+        ndir = np.cross(wdir, down) * sg
+        half = 0.5 * (w0 + (w1 - w0) * smoothstep(0.0, 0.6, u))
+        outer = pos + np.outer(sv * half, wdir) + ndir * t / 2
+        inner = (pos + np.outer(sv * half, wdir) - ndir * t / 2)[::-1]
+        rings.append(np.vstack([outer, inner]))
+        ctrs.append(pos.mean(0))
+    return loft(rings, closed=True, cap0=True, cap1=True, centers=ctrs)
