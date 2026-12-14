@@ -143,7 +143,7 @@ class TextureSet:
             shade = (col @ [0.3, 0.59, 0.11] / max(float(base @ [0.3, 0.59, 0.11]), 1e-6))[:, None, None]
             for k in range(len(flecks)):
                 fc = np.asarray(flecks[k], float)
-                c0, sw, a = rng.uniform(0.08, 0.92), rng.uniform(0.05, 0.09), rng.uniform(0.45, 0.60)
+                c0, sw, a = rng.uniform(0.08, 0.92), rng.uniform(0.05, 0.09), rng.uniform(0.55, 0.72)
                 wgt = (a * np.exp(-((u - c0) / sw) ** 2))[None, :, None]
                 img = img * (1 - wgt) + fc[None, None, :] * np.clip(shade, 0.55, 1.1) * wgt
         return self.save(Image.fromarray((np.clip(img, 0, 1) * 255).astype(np.uint8), "RGB"), name)
