@@ -5,7 +5,7 @@ import numpy as np
 from ..body import ARM_ANGLE, Character, Head, SIDES, arm_dir, finish, joints
 from ..builder import Model
 from ..textures import TextureSet
-from ..geom import MeshData, catmull, ellipsoid, frames_along, loft, norm, ring, smoothstep, torus, tube, TAU
+from ..geom import MeshData, catmull, ellipsoid, loft, norm, ring, smoothstep, torus, tube, TAU
 from .. import parts, physics
 from ..shoes import Last
 
@@ -15,7 +15,7 @@ FUR = (0.95, 0.88, 0.74)
 GLOVE = (0.42, 0.20, 0.13)
 HAIR = (0.34, 0.66, 0.30)  # 公式の立ち絵の髪（色相 110° 前後・彩度 0.5 の緑。影は深緑から青緑、明るい所に黄緑の筆）
 TIP = (0.30, 0.74, 0.72)
-BOW = (0.50, 0.25, 0.15)  # 公式の立ち絵のリボンの錆びた茶（色相 15° 前後）。暗い赤だとえんじ色に見える
+BOW = (0.42, 0.20, 0.13)  # 焦げた錆び茶（色相 12° 前後。pixiv の絵の画素は 8〜12°・明るさ 0.27〜0.36、立ち絵は 15° でやや明るい）。暗い赤だとえんじ色に見える
 
 
 def _noise(x, scale, seed, octaves=3):
@@ -383,7 +383,7 @@ def hair(c):
 
     # 後ろ髪：頭頂から後頭部に沿って下り、右の耳の後ろの低い所（結び目）へ集まる。
     # 上は髪の面（楕円体）を通り、下へ行くほど頭の肌に寄せる（楕円体のまま下ろすと、うなじで髪の殻が首から浮いて中の肌が見える）
-    tie_th, tie_y = -2.00, 0.886
+    tie_th, tie_y = -2.15, 0.910  # 耳の後ろ（正面から頭に隠れる）
     tt = tie_th + TAU  # 後ろを回って右へ
     tie_r = _skin_dist(c.head, tie_y, hc, tie_th) + 0.0065
     tie = np.array([hc[0] + tie_r * np.sin(tie_th), tie_y, hc[2] - tie_r * np.cos(tie_th)])
@@ -410,51 +410,64 @@ def hair(c):
         # 頭頂の根もとは薄く（厚いと頭の上が畝の並ぶメロンに見える）
         c.strand(path, w, 0.0046 * (0.25 + 0.75 * smoothstep(0.12, 0.45, s)), sides, "hair", skin=hd, wrap=hc)
 
-    # 結び目：リボンと同じ茶の細い輪で結び、尾は外へ斜め下に張り出してから肩の外へ垂れ、毛先へ向かって扇に開く。
+    # 結び目：リボンと同じ茶の細い輪で結ぶ。尾は耳の後ろから首の横をなでて肩の後ろへ斜めに流れ、胸の高さで終わる。
+    # 横から見て頭に近い所から外へ少しずつ離れ、毛先は外へはねる（pixiv の絵）。
+    # 結び目から横へ水平に張り出すと取っ手、太く丸い管にするとソーセージに見えた。束は横に平たい帯にする。
     # （公式の立ち絵で顔の横の後ろに見えるファーの付いた茶色の筒は、コートのフードの縁。髪の結び目ではない）
-    out = norm(np.array([-1.0, -0.45, 0.10]))
-    axis = catmull([tie, tie + out * 0.030, [-0.100, 0.858, 0.034], [-0.113, 0.833, 0.048], [-0.121, 0.798, 0.060],
-                    [-0.126, 0.745, 0.070], [-0.127, 0.690, 0.074], [-0.120, 0.634, 0.070]], 160)
+    axis = catmull([tie, [-0.059, 0.880, 0.047], [-0.065, 0.846, 0.057], [-0.075, 0.813, 0.064], [-0.095, 0.781, 0.069],
+                    [-0.119, 0.751, 0.073], [-0.139, 0.723, 0.075], [-0.152, 0.698, 0.075]], 160)
     axis = _even(axis, 90)
     d0 = norm(axis[3] - axis[0])
-    m.add("bow", tube([tie - d0 * 0.002, tie + d0 * 0.009], [0.0088, 0.0090], n=28, cap0=True, cap1=True), hd)
-    chain = c.hair_chain(axis, 0.868, 4, 0.022)
-    _, e1, e2 = frames_along(axis)
+    m.add("bow", tube([tie - d0 * 0.002, tie + d0 * 0.008], [0.0074, 0.0076], n=28, cap0=True, cap1=True), hd)
+    chain = c.hair_chain(axis, 0.885, 4, 0.022)
     n = len(axis)
     s = np.linspace(0, 1, n)
-    # 束の太さ：結び目で細く締め、出てすぐふくらみ、毛先へ向かって扇に開く（根もとの 2 倍ほど）
-    bund = np.interp(s, [0.0, 0.05, 0.16, 0.45, 0.80, 1.0], [0.0048, 0.0062, 0.013, 0.020, 0.022, 0.021])
+    tg = norm(np.gradient(axis, axis=0))
+    lat = norm(np.stack([tg[:, 1], -tg[:, 0], np.zeros(n)], 1))  # 正面から見て束の幅の向き（流れに直交）
+    lat *= np.sign(lat[:, :1] @ np.array([[-1.0]]))  # 外（-x）向きにそろえる
+    dep = norm(np.cross(tg, lat))
+    # 束の幅：結び目で細く締め、出てすぐふくらみ、肩の上から扇に開く（頭の幅の 0.5 ほど）。厚みは幅の 4 割ほど（平たい帯）
+    bund = np.interp(s, [0.0, 0.06, 0.20, 0.50, 0.80, 1.0], [0.0035, 0.0075, 0.0140, 0.0200, 0.0255, 0.0275])
     rng = np.random.default_rng(31)
-    lens = [1.0, 0.88, 0.95, 0.80, 0.97, 0.86, 0.92, 0.83, 0.90]
-    for k in range(len(lens)):
-        a = k / len(lens) * TAU + 0.3
-        jit = rng.uniform(-1, 1, 2) * 0.005
-        spread = 1 + 0.75 * smoothstep(0.60, 1.0, s)  # 毛先は束がほどけて開く
-        off = (bund * spread)[:, None] * (np.cos(a) * e1 + np.sin(a) * e2)
-        off += np.outer(smoothstep(0.55, 1.0, s), jit[0] * e1[-1] + jit[1] * e2[-1])
-        path = (axis + off)[: max(8, int(n * lens[k]))]
+    # 束は 2 本ずつ 6 つの房にまとめ、房ごとに長さとはねを変える（そろえると毛先が平らな刷毛、筋が等間隔の管に見えた）
+    clen = [1.0, 0.84, 0.93, 0.76, 0.96, 0.86]
+    cflick = [0.020, 0.008, 0.015, -0.004, 0.024, 0.010]
+    for k in range(12):
+        cl, side = divmod(k, 2)
+        ac = cl / 6 * TAU + 0.3 + 0.5 * s  # 房はゆるくねじれて流れる
+        a = ac + (side - 0.5) * 0.36
+        conv = 0.65 * smoothstep(0.68, 1.0, s)  # 毛先は房ごとに寄って尖る
+        spread = 1 + 0.40 * smoothstep(0.65, 1.0, s)
+        ca = np.cos(a) * (1 - conv) + np.cos(ac) * conv
+        sa = np.sin(a) * (1 - conv) + np.sin(ac) * conv
+        wave = 0.0028 * np.sin(TAU * (1.3 * s + cl / 6)) * smoothstep(0.15, 0.5, s)  # 房ごとにゆるく波打つ（まっすぐな筋が等間隔に並ぶと箒に見えた）
+        off = (bund * spread * ca + wave)[:, None] * lat + (0.38 * bund * spread * sa)[:, None] * dep
+        off += np.outer(smoothstep(0.60, 1.0, s) ** 1.6 * cflick[cl], lat[-1]) + np.outer(smoothstep(0.62, 1.0, s) * rng.uniform(-1, 1) * 0.004, dep[-1])
+        path = (axis + off)[: max(8, int(n * (clen[cl] - 0.03 * side)))]
         m_ = len(path)
-        w = np.interp(s[:m_], [0, 0.05, 0.16, 0.40, 0.75, 1.0], [0.0040, 0.0052, 0.0105, 0.0140, 0.0130, 0.004])
-        w[-max(3, m_ // 5):] *= np.linspace(1.0, 0.15, max(3, m_ // 5))  # 毛先は尖らせる
-        sides = -np.sin(a) * e1[:m_] + np.cos(a) * e2[:m_]
+        w = np.interp(s[:m_], [0, 0.06, 0.20, 0.45, 0.80, 1.0], [0.0040, 0.0058, 0.0110, 0.0140, 0.0140, 0.005])
+        w[-max(3, m_ // 4):] *= np.linspace(1.0, 0.12, max(3, m_ // 4))  # 毛先は尖らせる
+        sides = -np.sin(a)[:m_, None] * lat[:m_] + 0.38 * np.cos(a)[:m_, None] * dep[:m_]
+        sides /= np.linalg.norm(sides, axis=1, keepdims=True)
         mats = ["tip" if p[1] < 0.765 else "hair" for p in path]  # 下半分は水色（公式の立ち絵）
-        c.strand(path, w, 0.0042 * np.interp(s[:m_], [0, 0.05, 0.12, 1], [0.45, 0.55, 1.0, 1.0]), sides, mats, skin=chain)
+        c.strand(path, w, 0.0040 * np.interp(s[:m_], [0, 0.06, 0.12, 1], [0.45, 0.55, 1.0, 1.0]), sides, mats, skin=chain)
 
-    # 大きなリボン：後頭部の真ん中で結び、輪は頭の丸みに沿って左右へ回り込み、頭の両脇から張り出す。
+    # 大きなリボン：頭の上の後ろ（頭の中心から 35° ほど上）で結び、頭の丸みに合わせて上を前へ倒す。
+    # 前から見ると、輪が頭のてっぺんの両脇から猫の耳のように立ち上がる（pixiv の絵。後頭部の真ん中に結ぶと、前から耳当てに見えた）。
     # 輪は 1 本の帯を折り返した中空の輪にする（中の詰まった板にすると、後ろから平たい板、前から耳当てやねずみの耳に見える）。
-    # 結び目は帯を巻いた樽の形、その下に細い垂れを 2 本（公式の立ち絵で手前の輪の下に錆び茶がのぞく）
-    ky = 0.924
-    kz = hc[2] + hr[2] * np.cos(np.arcsin((ky - hc[1]) / hr[1])) + 0.020  # 輪の前の面が後ろ髪の束から 7 mm 以上離れるだけ後ろに置く
+    # 結び目は帯を巻いた樽の形、その下に細い垂れを 2 本
+    ky, pitch = 0.976, 0.18
+    kz = hc[2] + hr[2] * np.cos(np.arcsin((ky - hc[1]) / hr[1])) + 0.018  # 輪の前の面が後ろ髪の束から 7 mm 以上離れるだけ後ろに置く
     knot = np.array([0.0, ky, kz])
     for sg in (1, -1):
         m.add("bow", _bow_tail(knot, sg), hd)
-        m.add("bow", _bow_loop(knot, sg, length=0.088, h_end=0.088, h_knot=0.026, depth=0.017, wrap=0.26, tilt=0.14, bend=0.018), hd)
-    m.add("bow", _bow_knot(knot + [0, 0, 0.002]), hd)
+        m.add("bow", _bow_loop(knot, sg, length=0.080, h_end=0.098, h_knot=0.030, depth=0.011, wrap=0.05, tilt=0.0, bend=0.006, pitch=pitch), hd)
+    m.add("bow", _bow_knot(knot + [0, 0, 0.002], pitch=pitch), hd)
 
 
-def _bow_frame(sg, wrap, tilt):
-    """リボンの片側の向き：ax は外へ（tilt だけ上へ）、upv は帯の幅の向き（上）、f は輪の面の向き（後ろ、wrap だけ外へ）。"""
-    f = np.array([sg * np.sin(wrap), 0.0, np.cos(wrap)])
+def _bow_frame(sg, wrap, tilt, pitch=0.0):
+    """リボンの片側の向き：ax は外へ（tilt だけ上へ）、upv は帯の幅の向き（上）、f は輪の面の向き（後ろ、wrap だけ外へ、pitch だけ上へ）。"""
+    f = np.array([sg * np.sin(wrap) * np.cos(pitch), np.sin(pitch), np.cos(wrap) * np.cos(pitch)])
     side = np.cross([0, 1.0, 0], f)
     side /= np.linalg.norm(side)
     up = np.cross(f, side)
@@ -472,14 +485,14 @@ def _ribbon(center, wdir, ndir, half, off, t):
     return np.vstack([outer, inner])
 
 
-def _bow_loop(knot, sg, length, h_end, h_knot, depth, wrap, tilt, t=0.0016, bend=0.024):
+def _bow_loop(knot, sg, length, h_end, h_knot, depth, wrap, tilt, t=0.0016, bend=0.024, pitch=0.0):
     """リボンの片側の輪。1 本の帯が結び目から後ろの面を外へ伸び、外の端で丸く折り返して前の面を結び目へ戻る中空の輪。
     帯の幅（縦）は結び目でつまんで細く、外へ扇に広がる。帯の真ん中は外へふくらみ（輪がふくらむ）、縁は内へ巻く。
     結び目の近くは布が寄って波打つ。上から見ると輪の口が開いている。
     輪は外ほど前へ bend だけ曲げて頭の丸みに沿わせる（平らなまま張り出すと、斜め後ろから大きな板に見える）。
     縁の線は中ほどで内へくぼませ（蝶の羽）、外の角は少し丸める（まっすぐな台形だと蝶ネクタイの板に見える）。
-    長さは前から見て輪が髪の外へ頭の幅の 0.2 ほど出るまで（公式の立ち絵。長いと前から耳当て、後ろから頭の倍の幅の板に見える）。"""
-    ax, upv, f = _bow_frame(sg, wrap, tilt)
+    輪は短く背を高くする（長いと前から耳当て、後ろから頭の倍の幅の板に見える）。"""
+    ax, upv, f = _bow_frame(sg, wrap, tilt, pitch)
     # 上から見た輪の形（x は外へ、z は後ろへ）：後ろの面 → 外の端の折り返し（半円） → 前の面。前の面は頭に寄るので平たくする
     xa = length - depth
     xs = np.linspace(0.0, xa, 60)
@@ -498,10 +511,10 @@ def _bow_loop(knot, sg, length, h_end, h_knot, depth, wrap, tilt, t=0.0016, bend
     for (x, z), (nx, nz) in zip(plan, nrm):
         q = x / length
         qq = min(q, 1.0)
-        half = 0.5 * (h_knot + (h_end - h_knot) * qq ** 0.9) - 0.07 * h_end * np.sin(np.pi * qq)
-        half *= 1 - 0.14 * np.clip((x - xa) / depth, 0, 1) ** 2  # 外の角は少し丸める（丸めすぎると前からねずみの耳に見える。公式の輪は外の縁がまっすぐ）
+        half = 0.5 * (h_knot + (h_end - h_knot) * smoothstep(0.0, 0.55, qq) ** 0.8) - 0.03 * h_end * np.sin(np.pi * qq)
+        half *= 1 - 0.03 * np.clip((x - xa) / depth, 0, 1) ** 2  # 外の角は少し丸める（丸めすぎると前からねずみの耳に見える。公式の輪は外の縁がまっすぐ）
         # 帯の真ん中は外へふくらみ（後ろの面で輪の高さの 2 割）、縁は内へ巻く。前の面（頭の側）は控えめ
-        bulge = depth * 1.05 * smoothstep(0.05, 0.45, q) * (1 - sv ** 2) * (1.0 if nz > 0 else 0.20)
+        bulge = depth * 0.75 * smoothstep(0.05, 0.45, q) * (1 - sv ** 2) * (1.0 if nz > 0 else 0.20)
         gather = 0.0014 * np.sin(2.5 * np.pi * (sv + 1)) * (1 - smoothstep(0.0, 0.45, q))
         c = knot + x * ax + z * f
         rings.append(_ribbon(c, upv, nx * ax + nz * f, half, bulge + gather, t))
@@ -509,7 +522,7 @@ def _bow_loop(knot, sg, length, h_end, h_knot, depth, wrap, tilt, t=0.0016, bend
     return loft(rings, closed=True, centers=ctrs)
 
 
-def _bow_knot(c, w=0.013, h=0.016, d=0.014):
+def _bow_knot(c, w=0.013, h=0.016, d=0.014, pitch=0.0):
     """結び目：輪の根もとを巻く帯。横に丸くふくらんだ樽の形で、後ろの面に布の寄る縦の筋が 2 本（角張った箱だと貼った板に見える）。"""
     a = np.linspace(0, TAU, 56, endpoint=False)
     cy = np.sign(np.sin(a)) * np.abs(np.sin(a)) ** 0.9
@@ -519,7 +532,9 @@ def _bow_knot(c, w=0.013, h=0.016, d=0.014):
         r = np.clip(1 - np.abs(xn) ** 4, 0, 1) ** 0.35 * (1 - 0.12 * xn ** 2)
         fold = 1 - 0.12 * (np.exp(-((xn - 0.35) / 0.16) ** 2) + np.exp(-((xn + 0.40) / 0.16) ** 2))
         zz = r * d * cz * np.where(cz > 0, fold, 1.0)
-        pts = c + np.column_stack([np.full(len(a), xn * w), r * h * cy, zz])
+        yy, zr = r * h * cy, zz
+        yy, zr = yy * np.cos(pitch) - zr * np.sin(pitch), yy * np.sin(pitch) + zr * np.cos(pitch)  # 頭の丸みに合わせて上を前へ倒す
+        pts = c + np.column_stack([np.full(len(a), xn * w), yy, zr])
         rings.append(pts)
         ctrs.append(c + [xn * w, 0, 0])
     return loft(rings, closed=True, centers=ctrs)
