@@ -286,26 +286,43 @@ def _skin_dist(hd, y, o, th):
     return float(np.interp(th, ang[k], np.hypot(P[:, 0] - o[0], P[:, 2] - o[2])[k], period=TAU))
 
 
-HAIR_SC = (1.10, 1.06, 1.10)  # 髪の面（頭の大きさに対する倍率）。前髪・横髪・後ろ髪・地肌の面で共通
+# 髪の面（頭の大きさに対する倍率）。前髪・横髪・後ろ髪・地肌の面で共通。
+# pixiv の絵の髪は頭のまわりにふくらんで上が丸い。頭に沿わせた細い面だと、てっぺんが尖った細い輪郭になった
+HAIR_SC = (1.20, 1.05, 1.12)
 
 
-def _hang(c, th, y_end, gap=0.0020, lift=1.035, slope=0.22, top=1.05, n=56, drift=0.0):
+def _hang(c, th, y_end, gap=0.0020, lift=1.035, slope=0.22, top=1.05, n=56, drift=0.0, emerge=None, root_th=None, drift_pow=2.0, settle=0.5):
     """前髪・横髪の芯：頭の上から髪の面（楕円体）に沿って下り、額から下はまっすぐ垂らして y_end まで下ろす。
     楕円体に沿ったまま下ろすと目より下で面が内へ回り込んで顔に刺さる。顔の面に沿わせると、眉の上で出て目のくぼみで入り、
     頬でまた出る波になって額に段ができる。そこで、下へ行くほど内へ寄れるのは slope の傾きまでとし（髪は垂れ下がる）、
     顔の面（＋ gap）より内へは入れない。根もと（仰角 top）は地肌の面の内から出し、頭頂を 1 枚のなめらかな面に残す。
-    drift は垂らす所で水平の向きを毛先までにずらす量（横髪の毛先をあごへ寄せ、ボブのように顔を包む）。"""
+    drift は垂らす所で水平の向きを毛先までにずらす量（横髪の毛先をあごへ寄せ、ボブのように顔を包む）。
+    emerge を渡すと、その仰角までは地肌の面の内に沈め、そこから下で面の上へ出す（頭頂を束の畝のないなめらかな丸に残す）。
+    root_th を渡すと、根もと（仰角 top）をその向きの分け目に置き、地肌の面の顔の開口の上（仰角 settle）までに th へ流す（横分けの前髪）。
+    開口の上で束が th に届いていないと、分け目から扇に開ききらない束の間に、こめかみの肌がのぞく。
+    そこから下は drift と同じ傾きで斜めに流し続ける（開口の上で真下へ折れると、額の所で束がくの字に曲がる）。
+    drift_pow は垂らす所のずれの付き方（2 は毛先で急に曲がる、1 は全体が同じ傾きで斜めに流れる）。"""
     hc, hr = c.hair_surface(HAIR_SC)
     # 楕円体を Head.dir(th) で伸ばした点は、水平の向きが th から少しずれる。垂らす所もその向き（thp）にそろえないと、
     # つなぎ目で束が横へ跳んで額に横線が出る
-    q = np.array([np.sin(th) * hr[0], -np.cos(th) * hr[2]])
+    lean = 0.0 if root_th is None else 0.8 * drift  # 開口の上から赤道までに流す量
+    drift = drift - lean
+    th_eq = th + lean
+    q = np.array([np.sin(th_eq) * hr[0], -np.cos(th_eq) * hr[2]])
     r_eq, thp = float(np.hypot(*q)), float(np.arctan2(q[0], -q[1]))
-    pts = [hc + Head.dir(th, p) * hr * (0.990 + (lift - 0.990) * smoothstep(top, 0.0, p)) for p in np.linspace(top, 0.0, 16)]
+    e0 = top if emerge is None else emerge
+    def ang(p):
+        if root_th is None:
+            return th
+        x = np.clip((p - settle) / (top - settle), 0, 1)
+        return th + (root_th - th) * x ** 1.3 + lean * (1 - min(p, settle) / settle)
+    pts = [hc + Head.dir(ang(p), p) * hr * (0.996 + (lift - 0.996) * smoothstep(e0, 0.0, p))
+           for p in np.linspace(top, 0.0, 16)]
     ys = np.linspace(hc[1], y_end, 40)
     rho = r_eq * lift
     for y0, y in zip(ys[:-1], ys[1:]):
         e = r_eq * lift * np.sqrt(max(0.0, 1 - ((y - hc[1]) / hr[1]) ** 2))
-        ti = thp + drift * ((hc[1] - y) / (hc[1] - y_end)) ** 2
+        ti = thp + drift * ((hc[1] - y) / (hc[1] - y_end)) ** drift_pow
         rho = max(e, rho - slope * (y0 - y), _skin_dist(c.head, y, hc, ti) + gap)
         pts.append(np.array([hc[0] + rho * np.sin(ti), y, hc[2] - rho * np.cos(ti)]))
     return _even(catmull(np.array(pts), 200), n), thp
@@ -329,9 +346,29 @@ def _lock(c, th, y_end, half, thick=0.0026, root_extra=0.008, close=(0.80, 0.93)
     c.strand(path, w, thick * want / shrink, sides, "hair", blunt=True, wrap=hc)
 
 
+def _point_lock(c, th, y_end, half, thick=0.0022, root_extra=0.006, close=(0.70, 0.86), taper=0.020, tip=0.35, **kw):
+    """先の尖った束（pixiv の絵の前髪）。根もとはとなりと重ね、毛先から taper の長さで細く尖らせる。
+    割合でなく毛先からの長さで絞る（割合だと長い束ほど目の高さから細くなり、隠した目がすき間からのぞく）。"""
+    path, thp = _hang(c, th, y_end, **kw)
+    n = len(path)
+    t = np.linspace(0, 1, n)
+    seg = np.linalg.norm(np.diff(path, axis=0), axis=1)
+    rem = np.concatenate([np.cumsum(seg[::-1])[::-1], [0.0]])  # 毛先までの長さ
+    w = half * np.clip(rem / taper, 0, 1) ** 0.85 + root_extra * (1 - smoothstep(close[0], close[1], t))
+    # 根もとも細く絞る（幅のまま地肌の面から出すと、出る所の縁が頭頂に段のぎざぎざとして並ぶ）
+    w = np.maximum(w * (0.06 + 0.94 * smoothstep(0.0, 0.30, t)), 0.0003)
+    shrink = 1.0 - 0.72 * np.clip((t - 0.65) / 0.35, 0.0, 1.0) ** 1.5
+    want = 1.0 - (1 - tip) * np.clip((t - 0.65) / 0.35, 0.0, 1.0) ** 1.5
+    want = want * (0.15 + 0.85 * smoothstep(0.30, 0.62, t))  # 頭の上は薄く（厚いと頭頂に畝が並ぶ）
+    hc, _ = c.hair_surface(HAIR_SC)
+    ang = np.arctan2(path[:, 0] - hc[0], hc[2] - path[:, 2])
+    sides = np.stack([np.cos(ang), np.zeros(n), np.sin(ang)], 1)
+    c.strand(path, w, thick * want / shrink, sides, "hair", wrap=hc)
+
+
 def hair(c):
     """公式サイトの設定「ポニーテール（髪飾りはリボン）（前髪は熊手斜めぱっつん）」と公式の立ち絵に合わせる。
-    ・前髪は四角い歯が並ぶ熊手の形で、左目の上の短い歯から右目を隠す長い歯へ段々に長くなる斜めぱっつん
+    ・前髪は先の尖った束が右へ流れ、左目の上は眉の高さ、右目の上は鼻から口の高さまで下りて目を隠す（pixiv の絵）
     ・顔の両脇は耳の前の横髪があごの少し上まで下がり、顔を丸く包む（外へ広げない）
     ・後ろ髪は右の耳の後ろの低い所へ集めて結び、焦げ茶のファー付きの筒を通して外へ張り出してから肩の外へ垂らす。毛先は水色
     ・大きなリボンは後頭部の真ん中に結び、輪が頭の両脇から張り出す"""
@@ -367,19 +404,34 @@ def hair(c):
         ctrs.append(np.array([hc[0], rings[-1][:, 1].mean(), hc[2]]))
     m.add("hair", loft(rings, closed=False, centers=ctrs), hd)
 
-    # 前髪（熊手斜めぱっつん）：(向き, 半幅, 毛先の高さ)。右（-）の外ほど長く、左目の上は目のふちで切る。
-    # 長短の段は顔の真ん中のわずか右（見える目の目頭から目の幅の 0.6 ほど隠れた側）。公式の絵では段と左目の間に鼻筋の上の肌が見える
-    # 毛先の高さは歯ごとに少しずらす（一直線に切りそろえると定規で切った縁に見える）。
-    # 左目の目尻側の上は短い歯で高く切り欠き、額をのぞかせる（熊手の歯のすき間。公式の立ち絵で目の幅の 0.4・目の高さの 0.5 ほど）
-    for th, half, y_end in [(-1.00, 0.0105, 0.886), (-0.64, 0.0105, 0.895), (-0.325, 0.0100, 0.890),
-                            (-0.022, 0.0100, 0.9225), (0.29, 0.0105, 0.9210), (0.62, 0.0064, 0.9360)]:
-        _lock(c, th, y_end, half, thick=0.0017)  # 薄くして平たい板に近づける（厚いと束ごとに丸く盛り上がって溝が並ぶ）
+    # 前髪（pixiv の絵）：左の上の分け目から、幅の広い先の尖った束が右（隠れた目の側）へ 30° ほど斜めに流れる。
+    # (額での向き, 毛先の高さ, 半幅, 流れ, 尖らせる長さ)。見える左目の上は眉の高さで短く切り、眉間の束は目頭の高さ、
+    # 右目の上の束は鼻の高さまで下りて目を隠す。右の外の束は毛先を顔の内へ寄せて頬を包む。
+    # 四角い歯を並べた熊手の形にすると溝の並ぶモップ、てっぺんから真下へ垂らすと分け目のないすだれに見えた
+    # 束を頭の上で地肌の面に沈めて額の上から出すと、てっぺんに縁のぎざぎざな禿げた丸が出た。根もとは頭頂から出す
+    for th, y_end, half, drift, taper in [(0.74, 0.926, 0.0100, -0.06, 0.012), (0.46, 0.927, 0.0120, -0.14, 0.012),
+                                          (0.16, 0.911, 0.0125, -0.30, 0.016),
+                                          (-0.12, 0.886, 0.0140, -0.32, 0.015), (-0.45, 0.884, 0.0140, -0.28, 0.015),
+                                          (-0.80, 0.889, 0.0125, -0.10, 0.018), (-1.05, 0.884, 0.0100, 0.10, 0.018)]:
+        # 根もとは左の分け目に置くが、右の外の束ほど分け目の後ろの方から出す（横の回り込みを 0.8 までにする）。
+        # みな同じ一点から出すと、右の束は頭の上を真横に渡ってから折れて下り、右の上に段の付いた折り目が出た
+        _point_lock(c, th, y_end, half, thick=0.0017, drift=drift, taper=taper, root_th=min(0.75, th + 0.8), top=1.15, drift_pow=1.0)
+    # 見える目の上を横切る細い束（pixiv の絵では 2〜3 本が目にかかる）。太い束の上に重ね、目尻寄りでまぶたの上まで下ろす（瞳の真ん中を切らない）
+    for th, y_end, half, drift in [(0.70, 0.913, 0.0040, -0.08), (0.88, 0.917, 0.0034, -0.04)]:
+        _point_lock(c, th, y_end, half, thick=0.0010, root_extra=0.0, drift=drift, taper=0.016, root_th=0.75, top=1.15,
+                    drift_pow=1.0, lift=1.050)
     # 耳の前の横髪：目尻の外から頬にかかり、毛先はあごへ寄せて顔を包む（まっすぐ垂らすと外へ広がる幕に見える）。
-    # 見える目の側の前の束は細く、目尻の下から内へ斜めにあごまで下りる。その後ろは耳の下で短く切る
-    # その後ろの束は耳の下で切り、耳をのぞかせる
-    for th, half, y_end, drift in [(0.97, 0.0105, 0.865, -0.45), (1.22, 0.0100, 0.899, -0.20),
-                                   (-1.22, 0.0105, 0.870, 0.20), (-1.42, 0.0085, 0.875, 0.10)]:
-        _lock(c, th, y_end, half, thick=0.0030, root_extra=0.007, close=(0.84, 0.95), drift=drift, slope=0.45)
+    # 見える目の側の前の束は細く、こめかみから頬に沿ってあごまで下り、毛先は内へ尖る。その後ろの束は耳の下で切り、耳をのぞかせる
+    for th, half, y_end, drift in [(0.97, 0.0105, 0.862, -0.45), (1.22, 0.0100, 0.899, -0.20),
+                                   (-1.24, 0.0105, 0.868, 0.20), (-1.42, 0.0085, 0.875, 0.10)]:
+        _point_lock(c, th, y_end, half, thick=0.0030, root_extra=0.007, close=(0.84, 0.95), drift=drift, slope=0.45, taper=0.022)
+    # アホ毛：頭のてっぺんの少し前から立ち上がり、右へ弧を描いて毛先が下を向く（pixiv の絵）
+    top = hc + np.array([0.0, hr[1], 0.0])
+    ah = catmull(np.array([top + [0.002, -0.004, -0.010], top + [0.000, 0.007, -0.012], top + [-0.008, 0.016, -0.012],
+                           top + [-0.020, 0.019, -0.010], top + [-0.030, 0.014, -0.008], top + [-0.035, 0.006, -0.006]]), 60)
+    ah = _even(ah, 40)
+    ta = np.linspace(0, 1, len(ah))
+    c.strand(ah, 0.0015 * (1 - ta ** 1.4) + 0.0003, 0.0012, np.tile([0.0, 0.0, 1.0], (len(ah), 1)), "hair", skin=hd)
 
     # 後ろ髪：頭頂から後頭部に沿って下り、右の耳の後ろの低い所（結び目）へ集まる。
     # 上は髪の面（楕円体）を通り、下へ行くほど頭の肌に寄せる（楕円体のまま下ろすと、うなじで髪の殻が首から浮いて中の肌が見える）
@@ -457,7 +509,7 @@ def hair(c):
     # 輪は 1 本の帯を折り返した中空の輪にする（中の詰まった板にすると、後ろから平たい板、前から耳当てやねずみの耳に見える）。
     # 結び目は帯を巻いた樽の形、その下に細い垂れを 2 本
     ky, pitch = 0.976, 0.18
-    kz = hc[2] + hr[2] * np.cos(np.arcsin((ky - hc[1]) / hr[1])) + 0.018  # 輪の前の面が後ろ髪の束から 7 mm 以上離れるだけ後ろに置く
+    kz = hc[2] + hr[2] * np.cos(np.arcsin((ky - hc[1]) / hr[1])) + 0.021  # 輪の前の面が後ろ髪の束から離れるだけ後ろに置く（髪をふくらませた分も下げる）
     knot = np.array([0.0, ky, kz])
     for sg in (1, -1):
         m.add("bow", _bow_tail(knot, sg), hd)
