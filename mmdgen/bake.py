@@ -159,6 +159,14 @@ def bake(m, face_y=None):
     is_skin = np.isin(owner, [k for k, mt in enumerate(m.materials) if mt.name_en in ("skin", "ear_in")])
     t = np.where(is_skin, np.maximum(t, 0.36), t)
     for k, mt in enumerate(m.materials):
+        if mt.name_en in m.bake_soft and len(mt.faces):
+            it, low = m.bake_soft[mt.name_en]
+            soft = _smooth(t, np.asarray(mt.faces, int).reshape(-1, 3), it)
+            t = np.where(owner == k, np.maximum(soft, low), t)
+    for i, mul in m.shade_mul.items():
+        t[i] *= mul
+    t = np.clip(t, 0.02, 0.98)
+    for k, mt in enumerate(m.materials):
         if not mt.bake:
             continue
         sel = owner == k

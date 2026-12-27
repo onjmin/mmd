@@ -93,6 +93,8 @@ class Model:
         self.textures = []
         self.rigids, self.joints = [], []
         self.default_toon_tex = None  # toon_tex を省いた材質に使うトゥーン
+        self.shade_mul = {}  # 頂点番号 → 焼き込む明るさの倍率（ひだの谷など、形から決まる影）
+        self.bake_soft = {}  # 材質キー → (ならす回数, 影の下限)。服の影をやわらかくする
         self.tex_set = None  # TextureSet。あれば単色の材質に影の帯テクスチャを付けて焼き込む
 
     # ---- 材質 ----

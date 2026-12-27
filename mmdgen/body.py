@@ -1604,7 +1604,7 @@ class Character:
                 return ~face & (d[:, 1] > -0.40)
         self.m.add(mat, ellipsoid(c, r, nu=120, nv=72, keep=keep), self.m.skin_fixed("頭"))
 
-    def strand(self, path, widths, thick, sides, mats, blunt=False, skin=None, wrap=None):
+    def strand(self, path, widths, thick, sides, mats, blunt=False, skin=None, wrap=None, sharp=False):
         """髪の束。頭頂〜額はしっかり厚みを保って肌を覆い、毛先近くで薄く絞る。
         wrap に頭の中心を渡すと、束の幅を平らな板にせず、その縦軸のまわりに巻いて頭や首の丸みに沿わせる
         （幅の広い束を板のまま並べると、頭のまわりが角ばって段になる）。"""
@@ -1614,7 +1614,7 @@ class Character:
         t_along = np.linspace(0.0, 1.0, n)
         widths = np.broadcast_to(np.asarray(widths, float), (n,))
         root_taper = 0.08 + 0.92 * smoothstep(0.0, 0.22, t_along)
-        tip_taper = 1.0 - 0.72 * (np.clip((t_along - 0.65) / 0.35, 0.0, 1.0) ** 1.5)
+        tip_taper = 1.0 - (0.97 if sharp else 0.72) * (np.clip((t_along - 0.65) / 0.35, 0.0, 1.0) ** 1.5)
         thick_arr = np.broadcast_to(np.asarray(thick, float), (n,)) * (root_taper * tip_taper)
         tg = norm(np.gradient(path, axis=0))
         sides = norm(np.asarray(sides, float) - np.einsum("ij,ij->i", np.asarray(sides, float), tg)[:, None] * tg)
@@ -1678,7 +1678,7 @@ class Character:
 
     def drape(self, mat, theta, y_end, width, thick=0.007, e0=1.22, flare=0.10, pointy=True,
               scale=(1.065, 1.055, 1.075), mats_fn=None, clearance=(0.100, 0.090, 0.074), wave=0.0, bones=0, splay=0.0,
-              tuck=0.0):
+              tuck=0.0, sharp=None):
         """頭から垂れ下がる髪の束。体（肩・胸）をよけて外側に広がる。bones を渡すと物理で揺れる。
         splay はあごの高さから下へ行くほど外へ開く量（姫毛を顔から離して広げる）。
         tuck は頭の真ん中の高さから毛先へ向かって内へ丸める割合（ボブの毛先を首の方へ入れる）。
@@ -1705,10 +1705,13 @@ class Character:
         n = len(path)
         tt = np.linspace(0, 1, n)
         w = width * (1 - 0.94 * smoothstep(0.70, 1.0, tt)) if pointy else np.full(n, width)
+        if sharp is not None:
+            # 毛先を点まで絞る。smoothstep だと終わりで細い筒のまま伸び、切り口が見える
+            w = width * (1 - 0.99 * np.clip((tt - sharp) / (1 - sharp), 0.0, 1.0) ** 1.5)
         w = w * (0.55 + 0.45 * smoothstep(0.0, 0.22, tt))
         sides = np.tile([np.cos(theta), 0.0, np.sin(theta)], (n, 1))
         mats = [mats_fn(p) for p in path] if mats_fn else mat
-        self.strand(path, w, thick, sides, mats, blunt=not pointy, wrap=c,
+        self.strand(path, w, thick, sides, mats, blunt=not pointy, wrap=c, sharp=sharp is not None,
                     skin=self.hair_chain(path, c[1] - 0.03, bones, width * 0.6) if bones else None)
 
     def hair_chain(self, path, y_from, bones, radius, parent="頭"):
@@ -1729,7 +1732,12 @@ def _samples(profile_keys, band_keys, count, descending=True):
     lo, hi = min(profile_keys), max(profile_keys)
     base = np.linspace(hi, lo, count) if descending else np.linspace(lo, hi, count)
     extra = [k for k in band_keys if lo < k < hi]
-    allk = np.unique(np.concatenate([base, extra, profile_keys]))
+    # 決まった高さ（境目・断面表）のすぐ近くの等間隔の輪は間引く。ほぼ重なった輪の間の薄い面は、
+    # 輪郭線用にふくらませたときに裏返り、肌の上に点線になって出る
+    keys = np.unique(np.concatenate([extra, profile_keys]))
+    gap = 0.35 * (hi - lo) / max(count - 1, 1)
+    base = [b for b in base if np.abs(keys - b).min() > gap]
+    allk = np.unique(np.concatenate([base, keys]))
     return allk[::-1] if descending else allk
 
 

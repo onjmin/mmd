@@ -89,18 +89,30 @@ def build(out_dir):
         m.add("top_trim", loft(rings, cap0=True, cap1=True, centers=[[0, y, parts.torso_r(y)[2]] for y in ys]), torso)
     # 赤いプリーツスカート：片側へ折った車ひだ（折り山が鋭く立つ）と、腰の帯
     sk = physics.skirt(c, 0.600, 0.475, 1.75)
-    m.add("skirt", pleated_skirt(0.600, 0.475, 1.75, pleats=20, depth=0.085), sk)
+    base, count, used = m.add("skirt", pleated_skirt(0.600, 0.475, 1.75, pleats=20, depth=0.085), sk)
+    mul = pleat_shade(pleats=20)
+    m.shade_mul.update({base + i: float(mul[u]) for i, u in enumerate(used) if u < len(mul)})
     # 帯の上の縁は体に付け、下へ向かってスカートの太さまで広げる（上が開いた輪にしない）
     m.add("skirt", parts.band_around_torso(0.608, 0.594, lambda y: 1.012 + 0.058 * min(1.0, (0.608 - y) / 0.004), steps=8, n=96),
           m.skin_fixed("下半身"))
     # 胸の「炎」：引き上げた胸の前面に正しい縦横比で配置する
     m.add("en", chest_mark(c, 0.730, 0.036, 0.034), torso)
 
+    m.bake_soft["top"] = (60, 0.46)
     hair(c)
     hat(c)
     wings(c)
     finish(m)
     return m
+
+
+def pleat_shade(pleats=20, steps=16, per=20):
+    """ひだの谷の暗さ（頂点の並びは pleated_skirt と同じ）。正面は光が真っすぐ当たり、焼き込みだけではひだが消える。"""
+    x = (np.arange(pleats * per) % per) / per
+    gap = np.abs((x - 0.96 + 0.5) % 1.0 - 0.5)  # 折り山のすぐ下の谷までの距離
+    dark = np.exp(-(gap / 0.075) ** 2)
+    dark = np.append(dark, dark[0])  # loft が輪の継ぎ目の頂点を複製するので合わせる
+    return np.concatenate([1 - 0.62 * dark * (0.20 + 0.80 * (k / (steps - 1)) ** 0.6) for k in range(steps)])
 
 
 def pleated_skirt(y0, y1, r1_scale, pleats=20, depth=0.085, steps=16):
@@ -151,7 +163,7 @@ def hair(c):
         for sg in ((1, -1) if th < np.pi - 1e-3 else (1,)):
             y_end = 0.854 - 0.010 * (th - 1.50) / (np.pi - 1.50) + rng.uniform(-0.003, 0.003)
             c.drape("hair", sg * th, y_end, 0.058, thick=0.0070, flare=0.0, pointy=True, wave=0.002,
-                    clearance=(0.0, 0.0, 0.0), tuck=0.22)
+                    clearance=(0.0, 0.0, 0.0), tuck=0.22, sharp=0.66)
 
 
 def hat(c):
